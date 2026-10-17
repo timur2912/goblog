@@ -28,7 +28,6 @@ message ListPostsRequest {
 }
 
 message ListPostsResponse {
-  // Posts are ordered by creation time, newest first.
   repeated Post posts = 1;
 }
 

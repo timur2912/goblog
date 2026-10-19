@@ -10,6 +10,7 @@ import (
 	"goblog/internal/blog"
 	"goblog/internal/config"
 	postgresstorage "goblog/internal/storage/postgres"
+	redisstorage "goblog/internal/storage/redis"
 	grpcserver "goblog/internal/transport/grpc"
 	httpserver "goblog/internal/transport/http"
 )
@@ -45,13 +46,29 @@ func main() {
 		}
 	}()
 
+	redisClient, err := redisstorage.Open(context.Background(), cfg.RedisURL)
+	if err != nil {
+		log.Fatalf("connect to Redis: %v", err)
+	}
+	defer func() {
+		if err := redisClient.Close(); err != nil {
+			log.Printf("close Redis: %v", err)
+		}
+	}()
+
 	listener, err := net.Listen("tcp", grpcAddress)
 	if err != nil {
 		log.Fatalf("listen on %s: %v", grpcAddress, err)
 	}
 
-	repository := postgresstorage.NewRepository(db)
-	blogService := blog.NewService(repository, repository)
+	postgresRepository := postgresstorage.NewRepository(db)
+	redisRepository := redisstorage.NewRepository(redisClient)
+	blogService := blog.NewService(
+		postgresRepository,
+		postgresRepository,
+		redisRepository,
+		redisRepository,
+	)
 	grpcServer := grpcserver.New(blogService)
 
 	go func() {

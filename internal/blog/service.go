@@ -3,6 +3,7 @@ package blog
 import (
 	"context"
 	"errors"
+	"log"
 	"strings"
 
 	blogv1 "goblog/gen/go/blog/v1"
@@ -15,16 +16,29 @@ import (
 
 type Service struct {
 	blogv1.UnimplementedBlogServiceServer
-	posts PostRepository
-	users UserRepository
+	posts     PostRepository
+	users     UserRepository
+	likes     LikeRepository
+	feedCache FeedCache
 }
 
-func NewService(posts PostRepository, users UserRepository) *Service {
-	return &Service{posts: posts, users: users}
+func NewService(
+	posts PostRepository,
+	users UserRepository,
+	likes LikeRepository,
+	feedCache FeedCache,
+) *Service {
+	return &Service{
+		posts:     posts,
+		users:     users,
+		likes:     likes,
+		feedCache: feedCache,
+	}
 }
 
 func (s *Service) ListPosts(ctx context.Context, req *blogv1.ListPostsRequest) (*blogv1.ListPostsResponse, error) {
-	if _, ok := auth.UserIDFromContext(ctx); !ok {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
 		return nil, status.Error(codes.Unauthenticated, "user id is missing")
 	}
 
@@ -40,8 +54,11 @@ func (s *Service) ListPosts(ctx context.Context, req *blogv1.ListPostsRequest) (
 		return nil, status.Error(codes.InvalidArgument, "offset must be greater or equal to 0")
 	}
 
-	posts, err := s.posts.List(ctx, int(limit), int(offset))
+	posts, err := s.listBasePosts(ctx, int(limit), int(offset))
 	if err != nil {
+		return nil, internalError(err)
+	}
+	if err := s.enrichLikes(ctx, posts, userID); err != nil {
 		return nil, internalError(err)
 	}
 
@@ -75,6 +92,7 @@ func (s *Service) CreatePost(ctx context.Context, req *blogv1.CreatePostRequest)
 	if err != nil {
 		return nil, internalError(err)
 	}
+	s.invalidateMainFeed(ctx)
 
 	return &blogv1.CreatePostResponse{Post: postToProto(post)}, nil
 }
@@ -107,6 +125,13 @@ func (s *Service) UpdatePost(ctx context.Context, req *blogv1.UpdatePostRequest)
 	if err != nil {
 		return nil, postError(err)
 	}
+	s.invalidateMainFeed(ctx)
+
+	posts := []Post{post}
+	if err := s.enrichLikes(ctx, posts, userID); err != nil {
+		return nil, internalError(err)
+	}
+	post = posts[0]
 
 	return &blogv1.UpdatePostResponse{Post: postToProto(post)}, nil
 }
@@ -133,29 +158,41 @@ func (s *Service) DeletePost(ctx context.Context, req *blogv1.DeletePostRequest)
 	if err := s.posts.Delete(ctx, postID); err != nil {
 		return nil, postError(err)
 	}
+	s.invalidateMainFeed(ctx)
+	if err := s.likes.DeletePost(ctx, postID); err != nil {
+		log.Printf("delete Redis data for post %d: %v", postID, err)
+	}
 
 	return &blogv1.DeletePostResponse{}, nil
 }
 
 func (s *Service) LikePost(ctx context.Context, req *blogv1.LikePostRequest) (*blogv1.LikePostResponse, error) {
-	if _, ok := auth.UserIDFromContext(ctx); !ok {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
 		return nil, status.Error(codes.Unauthenticated, "user id is missing")
 	}
 
 	if err := s.validatePostExists(ctx, req.GetPostId()); err != nil {
 		return nil, err
+	}
+	if err := s.likes.Like(ctx, req.GetPostId(), userID); err != nil {
+		return nil, internalError(err)
 	}
 
 	return &blogv1.LikePostResponse{}, nil
 }
 
 func (s *Service) UnlikePost(ctx context.Context, req *blogv1.UnlikePostRequest) (*blogv1.UnlikePostResponse, error) {
-	if _, ok := auth.UserIDFromContext(ctx); !ok {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
 		return nil, status.Error(codes.Unauthenticated, "user id is missing")
 	}
 
 	if err := s.validatePostExists(ctx, req.GetPostId()); err != nil {
 		return nil, err
+	}
+	if err := s.likes.Unlike(ctx, req.GetPostId(), userID); err != nil {
+		return nil, internalError(err)
 	}
 
 	return &blogv1.UnlikePostResponse{}, nil
@@ -172,6 +209,56 @@ func (s *Service) validatePostExists(ctx context.Context, postID int64) error {
 	return nil
 }
 
+func (s *Service) listBasePosts(ctx context.Context, limit, offset int) ([]Post, error) {
+	if limit != 10 || offset != 0 {
+		return s.posts.List(ctx, limit, offset)
+	}
+
+	posts, hit, err := s.feedCache.GetMainFeed(ctx)
+	if err != nil {
+		log.Printf("read main feed cache: %v", err)
+	} else if hit {
+		return posts, nil
+	}
+
+	posts, err = s.posts.List(ctx, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.feedCache.SetMainFeed(ctx, posts); err != nil {
+		log.Printf("write main feed cache: %v", err)
+	}
+
+	return posts, nil
+}
+
+func (s *Service) enrichLikes(ctx context.Context, posts []Post, userID int64) error {
+	postIDs := make([]int64, 0, len(posts))
+	for _, post := range posts {
+		postIDs = append(postIDs, post.ID)
+	}
+
+	stats, err := s.likes.GetStats(ctx, postIDs, userID)
+	if err != nil {
+		return err
+	}
+
+	for index := range posts {
+		postStats := stats[posts[index].ID]
+		posts[index].LikesCount = postStats.Count
+		posts[index].LikedByMe = postStats.LikedByMe
+	}
+
+	return nil
+}
+
+func (s *Service) invalidateMainFeed(ctx context.Context) {
+	if err := s.feedCache.InvalidateMainFeed(ctx); err != nil {
+		log.Printf("invalidate main feed cache: %v", err)
+	}
+}
+
 func postToProto(post Post) *blogv1.Post {
 	return &blogv1.Post{
 		Id: post.ID,
@@ -182,8 +269,8 @@ func postToProto(post Post) *blogv1.Post {
 		},
 		Body:       post.Body,
 		CreatedAt:  timestamppb.New(post.CreatedAt),
-		LikesCount: 0,
-		LikedByMe:  false,
+		LikesCount: post.LikesCount,
+		LikedByMe:  post.LikedByMe,
 	}
 }
 
@@ -196,5 +283,6 @@ func postError(err error) error {
 }
 
 func internalError(err error) error {
-	return status.Error(codes.Internal, err.Error())
+	log.Printf("internal error: %v", err)
+	return status.Error(codes.Internal, "internal error")
 }

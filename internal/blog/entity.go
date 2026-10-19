@@ -9,9 +9,16 @@ type User struct {
 }
 
 type Post struct {
-	ID        int64
-	AuthorID  int64
-	Author    User
-	Body      string
-	CreatedAt time.Time
+	ID         int64
+	AuthorID   int64
+	Author     User
+	Body       string
+	CreatedAt  time.Time
+	LikesCount int64
+	LikedByMe  bool
+}
+
+type LikeStats struct {
+	Count     int64
+	LikedByMe bool
 }

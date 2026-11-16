@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"goblog/internal/blog"
+	"goblog/internal/config"
+	postgresstorage "goblog/internal/storage/postgres"
+	redisstorage "goblog/internal/storage/redis"
 	grpcserver "goblog/internal/transport/grpc"
 	httpserver "goblog/internal/transport/http"
 )
@@ -19,12 +22,53 @@ const (
 )
 
 func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+
+	db, err := postgresstorage.Open(context.Background(), cfg.DatabaseURL)
+	if err != nil {
+		log.Fatalf("connect to database: %v", err)
+	}
+
+	if err := postgresstorage.Migrate(db); err != nil {
+		log.Fatalf("migrate database: %v", err)
+	}
+
+	sqlDB, err := db.DB()
+	if err != nil {
+		log.Fatalf("get database connection: %v", err)
+	}
+	defer func() {
+		if err := sqlDB.Close(); err != nil {
+			log.Printf("close database: %v", err)
+		}
+	}()
+
+	redisClient, err := redisstorage.Open(context.Background(), cfg.RedisURL)
+	if err != nil {
+		log.Fatalf("connect to Redis: %v", err)
+	}
+	defer func() {
+		if err := redisClient.Close(); err != nil {
+			log.Printf("close Redis: %v", err)
+		}
+	}()
+
 	listener, err := net.Listen("tcp", grpcAddress)
 	if err != nil {
 		log.Fatalf("listen on %s: %v", grpcAddress, err)
 	}
 
-	blogService := blog.NewService()
+	postgresRepository := postgresstorage.NewRepository(db)
+	redisRepository := redisstorage.NewRepository(redisClient)
+	blogService := blog.NewService(
+		postgresRepository,
+		postgresRepository,
+		redisRepository,
+		redisRepository,
+	)
 	grpcServer := grpcserver.New(blogService)
 
 	go func() {

@@ -1,0 +1,14 @@
+.git
+.gitignore
+.idea
+.env
+.DS_Store
+
+Dockerfile*
+compose*.yaml
+compose*.yml
+
+bin/
+tmp/
+*.log
+coverage.out

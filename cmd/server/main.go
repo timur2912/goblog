@@ -8,11 +8,14 @@ import (
 
 	"goblog/internal/blog"
 	"goblog/internal/config"
+	appmetrics "goblog/internal/metrics"
 	postgresstorage "goblog/internal/storage/postgres"
 	redisstorage "goblog/internal/storage/redis"
 	grpcserver "goblog/internal/transport/grpc"
 	httpserver "goblog/internal/transport/http"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.uber.org/zap"
 )
 
@@ -30,6 +33,8 @@ func main() {
 	defer func() {
 		_ = logger.Sync()
 	}()
+	registry := prometheus.NewRegistry()
+	metrics := appmetrics.New(registry)
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -71,7 +76,7 @@ func main() {
 	}
 
 	postgresRepository := postgresstorage.NewRepository(db)
-	redisRepository := redisstorage.NewRepository(redisClient)
+	redisRepository := redisstorage.NewRepository(redisClient, metrics.RedisLikesFetchDuration)
 	blogService := blog.NewService(
 		postgresRepository,
 		postgresRepository,
@@ -79,7 +84,7 @@ func main() {
 		redisRepository,
 		logger,
 	)
-	grpcServer := grpcserver.New(blogService, logger)
+	grpcServer := grpcserver.New(blogService, logger, metrics.GRPCServer)
 
 	go func() {
 		logger.Info("gRPC server is listening", zap.String("address", grpcAddress))
@@ -92,6 +97,7 @@ func main() {
 	gateway, err := httpserver.NewGateway(
 		context.Background(),
 		grpcEndpoint,
+		promhttp.HandlerFor(registry, promhttp.HandlerOpts{}),
 	)
 	if err != nil {
 		logger.Fatal("create HTTP gateway", zap.Error(err))

@@ -9,6 +9,7 @@ import (
 
 	"goblog/internal/blog"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -18,11 +19,15 @@ const (
 )
 
 type Repository struct {
-	client *redis.Client
+	client                  *redis.Client
+	redisLikesFetchDuration prometheus.Observer
 }
 
-func NewRepository(client *redis.Client) *Repository {
-	return &Repository{client: client}
+func NewRepository(client *redis.Client, redisLikesFetchDuration prometheus.Observer) *Repository {
+	return &Repository{
+		client:                  client,
+		redisLikesFetchDuration: redisLikesFetchDuration,
+	}
 }
 
 func (r *Repository) Like(ctx context.Context, postID, userID int64) error {
@@ -68,7 +73,10 @@ func (r *Repository) GetStats(
 		})
 	}
 
-	if _, err := pipe.Exec(ctx); err != nil {
+	startedAt := time.Now()
+	_, err := pipe.Exec(ctx)
+	r.redisLikesFetchDuration.Observe(time.Since(startedAt).Seconds())
+	if err != nil {
 		return nil, fmt.Errorf("get like stats: %w", err)
 	}
 

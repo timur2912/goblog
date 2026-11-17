@@ -2,17 +2,21 @@ package main
 
 import (
 	"context"
-	"log"
 	"net"
 	"net/http"
 	"time"
 
 	"goblog/internal/blog"
 	"goblog/internal/config"
+	appmetrics "goblog/internal/metrics"
 	postgresstorage "goblog/internal/storage/postgres"
 	redisstorage "goblog/internal/storage/redis"
 	grpcserver "goblog/internal/transport/grpc"
 	httpserver "goblog/internal/transport/http"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.uber.org/zap"
 )
 
 const (
@@ -22,69 +26,81 @@ const (
 )
 
 func main() {
+	logger, err := zap.NewProduction()
+	if err != nil {
+		panic(err)
+	}
+	defer func() {
+		_ = logger.Sync()
+	}()
+	registry := prometheus.NewRegistry()
+	metrics := appmetrics.New(registry)
+
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("load config: %v", err)
+		logger.Fatal("load config", zap.Error(err))
 	}
 
 	db, err := postgresstorage.Open(context.Background(), cfg.DatabaseURL)
 	if err != nil {
-		log.Fatalf("connect to database: %v", err)
+		logger.Fatal("connect to database", zap.Error(err))
 	}
 
 	if err := postgresstorage.Migrate(db); err != nil {
-		log.Fatalf("migrate database: %v", err)
+		logger.Fatal("migrate database", zap.Error(err))
 	}
 
 	sqlDB, err := db.DB()
 	if err != nil {
-		log.Fatalf("get database connection: %v", err)
+		logger.Fatal("get database connection", zap.Error(err))
 	}
 	defer func() {
 		if err := sqlDB.Close(); err != nil {
-			log.Printf("close database: %v", err)
+			logger.Error("close database", zap.Error(err))
 		}
 	}()
 
-	redisClient, err := redisstorage.Open(context.Background(), cfg.RedisURL)
+	redisClient, err := redisstorage.Open(context.Background(), cfg.RedisURL, logger)
 	if err != nil {
-		log.Fatalf("connect to Redis: %v", err)
+		logger.Fatal("connect to Redis", zap.Error(err))
 	}
 	defer func() {
 		if err := redisClient.Close(); err != nil {
-			log.Printf("close Redis: %v", err)
+			logger.Error("close Redis", zap.Error(err))
 		}
 	}()
 
 	listener, err := net.Listen("tcp", grpcAddress)
 	if err != nil {
-		log.Fatalf("listen on %s: %v", grpcAddress, err)
+		logger.Fatal("listen for gRPC", zap.String("address", grpcAddress), zap.Error(err))
 	}
 
 	postgresRepository := postgresstorage.NewRepository(db)
-	redisRepository := redisstorage.NewRepository(redisClient)
+	redisRepository := redisstorage.NewRepository(redisClient, metrics.RedisLikesFetchDuration)
 	blogService := blog.NewService(
 		postgresRepository,
 		postgresRepository,
 		redisRepository,
 		redisRepository,
+		logger,
 	)
-	grpcServer := grpcserver.New(blogService)
+	grpcServer := grpcserver.New(blogService, logger, metrics.GRPCServer)
 
 	go func() {
-		log.Printf("gRPC server is listening on %s", grpcAddress)
+		logger.Info("gRPC server is listening", zap.String("address", grpcAddress))
 
 		if err := grpcServer.Serve(listener); err != nil {
-			log.Fatalf("serve gRPC: %v", err)
+			logger.Fatal("serve gRPC", zap.Error(err))
 		}
 	}()
 
 	gateway, err := httpserver.NewGateway(
 		context.Background(),
 		grpcEndpoint,
+		promhttp.HandlerFor(registry, promhttp.HandlerOpts{}),
 	)
 	if err != nil {
-		log.Fatalf("create HTTP gateway: %v", err)
+		logger.Fatal("create HTTP gateway", zap.Error(err))
 	}
 
 	httpServer := &http.Server{
@@ -93,9 +109,9 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Printf("HTTP server is listening on %s", httpAddress)
+	logger.Info("HTTP server is listening", zap.String("address", httpAddress))
 
 	if err := httpServer.ListenAndServe(); err != nil {
-		log.Fatalf("serve HTTP: %v", err)
+		logger.Fatal("serve HTTP", zap.Error(err))
 	}
 }

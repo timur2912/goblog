@@ -16,6 +16,7 @@ import (
 func NewGateway(
 	ctx context.Context,
 	grpcEndpoint string,
+	metricsHandler http.Handler,
 ) (http.Handler, error) {
 	gateway := runtime.NewServeMux(
 		runtime.WithIncomingHeaderMatcher(incomingHeaderMatcher),
@@ -35,7 +36,7 @@ func NewGateway(
 		return nil, fmt.Errorf("register blog gateway: %w", err)
 	}
 
-	return newRouter(gateway), nil
+	return newRouter(gateway, metricsHandler), nil
 }
 
 func incomingHeaderMatcher(header string) (string, bool) {

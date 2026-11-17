@@ -57,10 +57,11 @@ const swaggerHTML = `<!doctype html>
 </body>
 </html>`
 
-func newRouter(gateway http.Handler) http.Handler {
+func newRouter(gateway, metricsHandler http.Handler) http.Handler {
 	router := http.NewServeMux()
 
 	router.Handle("/api/", gateway)
+	router.Handle("/metrics", metricsHandler)
 	router.HandleFunc("/openapi/blog.swagger.json", serveOpenAPI)
 	router.HandleFunc("/swagger/", serveSwaggerUI)
 

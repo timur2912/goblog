@@ -108,7 +108,7 @@ func TestService_ListPosts_FromDatabase(t *testing.T) {
 	require.Zero(t, cache.calls, "Redis cache must not be used for non-standard pagination")
 }
 
-func TestService_ListPosts_FromRedis(t *testing.T) {
+func TestService_ListPosts_FromRedisWithDefaultParameters(t *testing.T) {
 	redisClient, redisMock := redismock.NewClientMock()
 	t.Cleanup(func() {
 		require.NoError(t, redisClient.Close())
@@ -146,10 +146,7 @@ func TestService_ListPosts_FromRedis(t *testing.T) {
 	)
 
 	ctx := auth.WithUserID(context.Background(), 9001)
-	response, err := service.ListPosts(ctx, &blogv1.ListPostsRequest{
-		Limit:  10,
-		Offset: 0,
-	})
+	response, err := service.ListPosts(ctx, &blogv1.ListPostsRequest{})
 	require.NoError(t, err)
 
 	expected := &blogv1.ListPostsResponse{Posts: []*blogv1.Post{

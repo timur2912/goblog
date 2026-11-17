@@ -1,0 +1,40 @@
+include:
+  - path: ../compose.yaml
+
+services:
+  loadtest-seed:
+    image: postgres:16-alpine
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      PGHOST: postgres
+    volumes:
+      - ./seed.sql:/seed.sql:ro
+      - ./seed.sh:/seed.sh:ro
+    entrypoint: ["/bin/sh", "/seed.sh"]
+    depends_on:
+      app:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/seeded"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+    restart: "no"
+
+  loadtest:
+    build:
+      context: ..
+      dockerfile: loadtest/Dockerfile
+    environment:
+      BLOG_BASE_URL: http://app:8080
+      BLOG_USER_ID: "42"
+    depends_on:
+      app:
+        condition: service_started
+      loadtest-seed:
+        condition: service_healthy
+    restart: "no"

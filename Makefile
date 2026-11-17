@@ -3,7 +3,7 @@ include .env
 export
 endif
 
-.PHONY: proto-lint proto-generate proto db-up redis-up infra-up db-down db-status db-logs redis-logs run docker-up docker-down docker-logs
+.PHONY: proto-lint proto-generate proto db-up redis-up infra-up db-down db-status db-logs redis-logs run docker-up docker-down docker-logs loadtest loadtest-down
 
 proto-lint:
 	buf lint
@@ -45,3 +45,9 @@ docker-down:
 
 docker-logs:
 	docker compose logs -f
+
+loadtest:
+	sh loadtest/run.sh
+
+loadtest-down:
+	docker compose -f loadtest/compose.yaml down

@@ -48,7 +48,7 @@ func (s *Service) ListPosts(ctx context.Context, req *blogv1.ListPostsRequest) (
 	limit := req.GetLimit()
 	offset := req.GetOffset()
 	if limit == 0 {
-		limit = 20
+		limit = 10
 	}
 	if limit < 0 || limit > 100 {
 		return nil, status.Error(codes.InvalidArgument, "limit must be between 1 and 100")
